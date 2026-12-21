@@ -164,7 +164,7 @@ fn strip_verbatim(path: PathBuf) -> PathBuf {
 /// project (`/var` on macOS, `/home` on some Linux distributions) are accepted, while the strict
 /// checks of [`ensure_real_directory`] still reject every link *inside* the resolved location.
 pub fn resolve_path(path: &Path) -> Result<PathBuf> {
-	let absolute = std::path::absolute(path).map_err(Error::io(path))?;
+	let absolute = strip_verbatim(std::path::absolute(path).map_err(Error::io(path))?);
 	let components: Vec<Component<'_>> = absolute.components().collect();
 	let last = components.len().saturating_sub(1);
 	let mut resolved = PathBuf::new();
@@ -1033,7 +1033,7 @@ mod tests {
 	#[test]
 	fn resolve_path_applies_parent_components_before_any_check() {
 		let base = tempfile::tempdir().unwrap();
-		let real = fs::canonicalize(base.path()).unwrap();
+		let real = strip_verbatim(fs::canonicalize(base.path()).unwrap());
 		let resolved = resolve_path(&base.path().join("new/../.git/cache")).unwrap();
 		assert_eq!(resolved, real.join(".git/cache"));
 		let plain = resolve_path(&base.path().join("./a/./b")).unwrap();

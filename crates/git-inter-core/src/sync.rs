@@ -608,8 +608,14 @@ mod tests {
 				"protocol.file.allow=always",
 			])
 			.args(args)
-			.env("GIT_CONFIG_GLOBAL", "/dev/null")
-			.env("GIT_CONFIG_SYSTEM", "/dev/null")
+			.env(
+				"GIT_CONFIG_GLOBAL",
+				if cfg!(windows) { "NUL" } else { "/dev/null" },
+			)
+			.env(
+				"GIT_CONFIG_SYSTEM",
+				if cfg!(windows) { "NUL" } else { "/dev/null" },
+			)
 			.status()
 			.unwrap();
 		assert!(status.success(), "git {args:?} failed");
@@ -660,10 +666,9 @@ mod tests {
 		}
 
 		fn config(&self, extra: &str) {
-			let text = format!(
-				"[source \"up\"]\n repository = \"{}\"\n branch = \"main\"\n{extra}",
-				self.remote.display()
-			);
+			let repository = self.remote.to_string_lossy().replace('\\', "/");
+			let text =
+				format!("[source \"up\"]\n repository = \"{repository}\"\n branch = \"main\"\n{extra}");
 			fs::write(self.project.join(".gitinter"), text).unwrap();
 		}
 
