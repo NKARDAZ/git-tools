@@ -11,8 +11,10 @@ use crate::error::{Error, Result};
 /// Hash algorithm of a git repository.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum HashAlgo {
+	/// The default object format: 40 hexadecimal digits.
 	#[default]
 	Sha1,
+	/// The `sha256` object format: 64 hexadecimal digits.
 	Sha256,
 }
 

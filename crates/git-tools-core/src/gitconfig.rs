@@ -21,17 +21,24 @@ use crate::error::{Error, Result};
 /// A `key = value` line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
+	/// The key, in lowercase.
 	pub key: String,
+	/// The value with quotes and escapes resolved.
 	pub value: String,
+	/// The 1-based line of the entry.
 	pub line: usize,
 }
 
 /// A `[name]` or `[name "subsection"]` block with its entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
+	/// The section name, in lowercase.
 	pub name: String,
+	/// The subsection name, if the header has one.
 	pub subsection: Option<String>,
+	/// The entries of the section in file order.
 	pub entries: Vec<Entry>,
+	/// The 1-based line of the header.
 	pub line: usize,
 }
 

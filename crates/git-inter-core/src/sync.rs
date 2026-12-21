@@ -10,23 +10,26 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use crate::backend::{ContentProvider, ObjectsProvider, SparseProvider};
 use crate::config::{Artifact, Backend, Config, ConflictPolicy, Source};
 use crate::error::{Error, Result};
-use crate::git::{EntryKind, GitRepo, TreeEntry};
-use crate::journal::{Journal, RunLock};
 use crate::lock::{ArtifactBase, ArtifactKey, Lock};
-use crate::object::ObjectId;
-use crate::paths;
+use git_tools_core::backend::{ContentProvider, ObjectsProvider, SparseProvider};
+use git_tools_core::git::resolve_repository;
+use git_tools_core::git::{EntryKind, GitRepo, TreeEntry};
+use git_tools_core::journal::{Journal, RunLock};
+use git_tools_core::object::ObjectId;
+use git_tools_core::paths;
+
+use git_tools_core::error::Error as ToolsError;
+
+use crate::layout::{DEFAULT_CACHE_DIR, STATE};
 use crate::plan::{
 	ArtifactPlan, ArtifactSpec, BaseSnapshot, PlannedWrite, WriteKind, plan_artifact,
 	register_local_path,
 };
-use crate::workspace::{
-	Workspace, canonicalize, ensure_ignored_directory, ensure_real_directory, resolve_path,
+use git_tools_core::workspace::{
+	Workspace, ensure_ignored_directory, ensure_real_directory, resolve_path,
 };
-
-const DEFAULT_CACHE_DIR: &str = ".git-inter/cache";
 
 /// Options of one `sync` invocation.
 #[derive(Debug, Clone)]
@@ -90,17 +93,17 @@ pub fn run(options: &SyncOptions) -> Result<SyncReport> {
 	let config_path = resolve_path(&options.config_path)?;
 	let lock_path = resolve_path(&options.lock_path)?;
 	let root = ensure_real_directory(&project_root(&config_path))?;
-	let _run_lock = RunLock::acquire(&root)?;
+	let _run_lock = RunLock::acquire(&root, STATE)?;
 
 	if options.dry_run {
-		if Journal::is_interrupted(&root) {
+		if Journal::is_interrupted(&root, STATE) {
 			return Err(Error::Config(
 				"an interrupted synchronization has to be recovered first; run `git inter sync` without --dry-run"
 					.to_owned(),
 			));
 		}
 	} else {
-		Journal::recover_interrupted(&root, &lock_path)?;
+		Journal::recover_interrupted(&root, STATE, &lock_path)?;
 	}
 
 	let config = Config::load(&config_path)?;
@@ -114,7 +117,7 @@ pub fn run(options: &SyncOptions) -> Result<SyncReport> {
 		log::info!("nothing to synchronize: no artifacts are configured");
 		return Ok(SyncReport::default());
 	}
-	ensure_cache_dir(&cache_dir)?;
+	ensure_ignored_directory(&cache_dir)?;
 
 	let (prepared, workspace) = {
 		let context = Context {
@@ -160,7 +163,7 @@ pub fn run(options: &SyncOptions) -> Result<SyncReport> {
 		return Ok(report);
 	}
 
-	let journal = Journal::begin(&root, &lock_path)?;
+	let journal = Journal::begin(&root, STATE, &lock_path)?;
 	save_journal_paths(&journal, &prepared)?;
 	journal.save_lock()?;
 	let journal = journal.activate()?;
@@ -363,25 +366,6 @@ fn check_cache_dir(root: &Path, cache_dir: &Path, config: &Config) -> Result<()>
 	Ok(())
 }
 
-/// Creates the cache directory and makes it ignore itself in the surrounding git repository.
-pub(crate) fn ensure_cache_dir(cache_dir: &Path) -> Result<()> {
-	ensure_ignored_directory(cache_dir).map(drop)
-}
-
-/// Relative local paths of the project are resolved against the project root.
-pub(crate) fn resolve_repository(root: &Path, repository: &str) -> String {
-	let repository = repository.trim();
-	if !repository.contains("://") {
-		let candidate = root.join(repository);
-		if candidate.is_dir()
-			&& let Ok(absolute) = canonicalize(&candidate)
-		{
-			return absolute.to_string_lossy().into_owned();
-		}
-	}
-	repository.to_owned()
-}
-
 fn prepare_source<'cfg>(
 	context: &Context<'cfg, '_>,
 	name: &'cfg str,
@@ -488,7 +472,7 @@ pub(crate) fn resolve_commit(
 			repo.ensure_commit(pin)?;
 			Ok(pin.clone())
 		}
-		(None, branch) => repo.fetch_revision(branch.as_deref().unwrap_or("HEAD")),
+		(None, branch) => Ok(repo.fetch_revision(branch.as_deref().unwrap_or("HEAD"))?),
 	}
 }
 
@@ -558,18 +542,21 @@ fn write_entry<P: ContentProvider>(
 	write: &PlannedWrite,
 ) -> Result<()> {
 	match write.entry.kind {
-		EntryKind::File { executable } => workspace.write_file(&write.local, executable, |file| {
+		EntryKind::File { executable } => Ok(workspace.write_file(&write.local, executable, |file| {
 			provider.copy_to(&write.entry, file)
-		}),
+		})?),
 		EntryKind::Symlink => {
 			let mut target = Vec::new();
 			provider.copy_to(&write.entry, &mut target)?;
-			workspace.write_symlink(&write.local, &target)
+			Ok(workspace.write_symlink(&write.local, &target)?)
 		}
-		EntryKind::Submodule => Err(Error::GitOutput(format!(
-			"submodule '{}' reached the writer",
-			write.entry.path
-		))),
+		EntryKind::Submodule => Err(
+			ToolsError::GitOutput(format!(
+				"submodule '{}' reached the writer",
+				write.entry.path
+			))
+			.into(),
+		),
 	}
 }
 
@@ -602,7 +589,8 @@ mod tests {
 	use std::process::Command;
 
 	struct Fixture {
-		dir: tempfile::TempDir,
+		/// Keeps the temporary directory alive for the duration of a test.
+		_dir: tempfile::TempDir,
 		remote: PathBuf,
 		project: PathBuf,
 		format: &'static str,
@@ -649,7 +637,7 @@ mod tests {
 				],
 			);
 			Self {
-				dir,
+				_dir: dir,
 				remote,
 				project,
 				format,
@@ -859,7 +847,7 @@ mod tests {
 		fx.config(ARTIFACT);
 		fs::write(fx.project.join("keep.txt"), "old").unwrap();
 
-		let journal = Journal::begin(&fx.project, &fx.project.join(".gitinter.lock")).unwrap();
+		let journal = Journal::begin(&fx.project, STATE, &fx.project.join(".gitinter.lock")).unwrap();
 		journal.save_project_path("keep.txt").unwrap();
 		journal.save_lock().unwrap();
 		let active = journal.activate().unwrap();
@@ -889,7 +877,7 @@ mod tests {
 		fs::write(fx.project.join(".git-inter/run.lock"), "4242\n").unwrap();
 		assert!(matches!(
 			run(&fx.options(ConflictPolicy::Reject)),
-			Err(Error::Busy { .. })
+			Err(Error::Tools(ToolsError::Busy { .. }))
 		));
 		fs::remove_file(fx.project.join(".git-inter/run.lock")).unwrap();
 		run(&fx.options(ConflictPolicy::Reject)).unwrap();
@@ -983,7 +971,6 @@ mod tests {
 		options.lock_path = fx.project.join("state/custom.lock");
 		run(&options).unwrap();
 		assert!(fx.project.join("state/custom.lock").is_file());
-		let _ = &fx.dir;
 	}
 
 	#[test]

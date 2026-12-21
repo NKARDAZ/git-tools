@@ -217,11 +217,22 @@ dependencies = [
  "clap",
  "env_logger",
  "git-inter-core",
+ "git-tools-core",
  "log",
 ]
 
 [[package]]
 name = "git-inter-core"
+version = "0.1.0"
+dependencies = [
+ "git-tools-core",
+ "log",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "git-tools-core"
 version = "0.1.0"
 dependencies = [
  "log",

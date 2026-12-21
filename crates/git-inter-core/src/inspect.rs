@@ -10,12 +10,14 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{Artifact, Config, Source};
 use crate::error::{Error, Result};
-use crate::git::{GitRepo, TreeChange};
 use crate::lock::{ArtifactKey, Lock};
-use crate::object::ObjectId;
-use crate::paths;
-use crate::sync::{cache_directory, ensure_cache_dir, project_root, resolve_repository};
-use crate::workspace::{ensure_real_directory, resolve_path};
+use crate::sync::{cache_directory, project_root};
+use git_tools_core::error::Error as ToolsError;
+use git_tools_core::git::resolve_repository;
+use git_tools_core::git::{GitRepo, TreeChange};
+use git_tools_core::object::ObjectId;
+use git_tools_core::paths;
+use git_tools_core::workspace::{ensure_ignored_directory, ensure_real_directory, resolve_path};
 
 /// Options of one `inspect` invocation.
 #[derive(Debug, Clone)]
@@ -68,6 +70,7 @@ pub enum ArtifactStatus {
 }
 
 impl ArtifactStatus {
+	/// The stable name used in text and JSON output.
 	pub fn as_str(self) -> &'static str {
 		match self {
 			Self::Unsynchronized => "unsynchronized",
@@ -127,7 +130,10 @@ pub fn inspect(options: &InspectOptions) -> Result<InspectReport> {
 fn resolve_revision(source: &Source, url: &str) -> Result<ObjectId> {
 	match &source.commit {
 		Some(commit) => Ok(commit.clone()),
-		None => GitRepo::resolve_remote_revision(url, source.branch.as_deref().unwrap_or("HEAD")),
+		None => Ok(GitRepo::resolve_remote_revision(
+			url,
+			source.branch.as_deref().unwrap_or("HEAD"),
+		)?),
 	}
 }
 
@@ -184,7 +190,7 @@ fn normalize_target_selector(target: &str) -> Result<(String, bool)> {
 	let unified = target.replace('\\', "/");
 	let by_name = unified == "*" || unified.ends_with("/*");
 	let path = unified.strip_suffix("/*").unwrap_or(&unified);
-	Ok((paths::normalize_local(path)?, by_name))
+	Ok((crate::layout::normalize_local(path)?, by_name))
 }
 
 struct InspectionContext<'a> {
@@ -198,17 +204,18 @@ struct InspectionContext<'a> {
 impl InspectionContext<'_> {
 	fn repo(&mut self, source_name: &str) -> Result<&GitRepo> {
 		if self.repo.is_none() {
-			ensure_cache_dir(self.cache_dir)?;
+			ensure_ignored_directory(self.cache_dir)?;
 			self.repo = Some(GitRepo::open(
 				&self.cache_dir.join(source_name),
 				self.url,
 				Some(self.resolved_commit),
 			)?);
 		}
-		self
-			.repo
-			.as_ref()
-			.ok_or_else(|| Error::GitOutput("the source cache was not initialized".to_owned()))
+		self.repo.as_ref().ok_or_else(|| {
+			Error::from(ToolsError::GitOutput(
+				"the source cache was not initialized".to_owned(),
+			))
+		})
 	}
 
 	/// Ensures a commit once per invocation; an unavailable base is reported per artifact.
@@ -218,7 +225,7 @@ impl InspectionContext<'_> {
 		}
 		let result = self
 			.repo(source_name)
-			.and_then(|repo| repo.ensure_commit(commit))
+			.and_then(|repo| Ok(repo.ensure_commit(commit)?))
 			.map_err(|error| error.to_string());
 		self.ensured_commits.insert(commit.clone(), result.clone());
 		result.map_err(Error::Config)
@@ -394,7 +401,9 @@ fn json_optional_id<W: Write>(id: Option<&ObjectId>, mut output: W) -> Result<()
 }
 
 fn output_io(error: io::Error) -> Error {
-	Error::GitOutput(format!("cannot write the inspection: {error}"))
+	Error::from(ToolsError::GitOutput(format!(
+		"cannot write the inspection: {error}"
+	)))
 }
 
 fn json_string<W: Write>(value: &str, mut output: W) -> Result<()> {
@@ -485,16 +494,14 @@ mod tests {
 		fn lock(&self, commit: &ObjectId) {
 			let mut lock = Lock::default();
 			lock.sources.insert("up".to_owned(), commit.clone());
-			for (remote, local) in [
-				("docs/a.md", "vendor/docs/a.md"),
-				("docs/b.md", "vendor/docs/b.md"),
-				("assets", "vendor/assets"),
-			] {
-				lock.artifacts.insert(
-					ArtifactKey::new("up", remote, local),
-					ArtifactBase::at(commit.clone()),
-				);
-			}
+			lock.artifacts.extend(
+				[
+					("docs/a.md", "vendor/docs/a.md"),
+					("docs/b.md", "vendor/docs/b.md"),
+					("assets", "vendor/assets"),
+				]
+				.map(|(remote, local)| locked_base(commit, remote, local)),
+			);
 			lock.save(&self.project.join(".gitinter.lock")).unwrap();
 		}
 
@@ -508,6 +515,13 @@ mod tests {
 				cache_dir: None,
 			})
 		}
+	}
+
+	fn locked_base(commit: &ObjectId, remote: &str, local: &str) -> (ArtifactKey, ArtifactBase) {
+		(
+			ArtifactKey::new("up", remote, local),
+			ArtifactBase::at(commit.clone()),
+		)
 	}
 
 	fn git(dir: &Path, args: &[&str]) {

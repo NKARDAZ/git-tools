@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/cli", "crates/core"]
+members = ["apps/*", "crates/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,7 +9,8 @@ rust-version = "1.100.1"
 license = "MPL-2.0"
 
 [workspace.dependencies]
-git-inter-core = { path = "crates/core" }
+git-inter-core = { path = "crates/git-inter-core" }
+git-tools-core = { path = "crates/git-tools-core" }
 clap = { version = "4.6.10", features = ["derive"] }
 env_logger = { version = "0.11.13", default-features = false }
 log = "0.4.35"

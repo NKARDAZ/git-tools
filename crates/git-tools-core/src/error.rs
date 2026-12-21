@@ -1,4 +1,4 @@
-//! Error type shared by every module of the crate.
+//! Error type of the shared core.
 
 use std::io;
 use std::path::PathBuf;
@@ -8,13 +8,15 @@ use thiserror::Error;
 /// Convenient result alias used across the crate.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// All failures that can occur while reading configuration, talking to git or touching the workspace.
+/// All failures that can occur while talking to git or touching the project directory.
 #[derive(Debug, Error)]
 pub enum Error {
 	/// A filesystem operation failed.
 	#[error("I/O error at '{}': {source}", path.display())]
 	Io {
+		/// The path the operation was applied to.
 		path: PathBuf,
+		/// The underlying failure.
 		#[source]
 		source: io::Error,
 	},
@@ -22,18 +24,22 @@ pub enum Error {
 	/// A configuration or lock file is syntactically invalid.
 	#[error("{}:{line}: {message}", path.display())]
 	Syntax {
+		/// The file that could not be parsed.
 		path: PathBuf,
+		/// The 1-based line of the problem.
 		line: usize,
+		/// What is wrong with the line.
 		message: String,
 	},
 
-	/// The configuration is syntactically valid but semantically wrong.
-	#[error("invalid configuration: {0}")]
-	Config(String),
-
 	/// A repository or local path failed validation.
 	#[error("invalid path '{path}': {reason}")]
-	InvalidPath { path: String, reason: &'static str },
+	InvalidPath {
+		/// The rejected path as it was written.
+		path: String,
+		/// Why it was rejected.
+		reason: &'static str,
+	},
 
 	/// A string is not a full hexadecimal object id.
 	#[error("invalid object id '{0}': expected a full hexadecimal SHA-1 or SHA-256 hash")]
@@ -46,8 +52,11 @@ pub enum Error {
 	/// A git command exited with a non-zero status.
 	#[error("`git {command}` failed ({status}): {stderr}")]
 	Git {
+		/// A label of the command (credentials are never part of it).
 		command: String,
+		/// The exit status.
 		status: String,
+		/// What git reported.
 		stderr: String,
 	},
 
@@ -65,40 +74,27 @@ pub enum Error {
 	#[error("object {0} is missing in the cache repository")]
 	ObjectMissing(String),
 
-	/// An artifact points to a path that exists neither upstream nor in the previously synced state.
-	#[error("path '{path}' was not found in source '{source_name}' at commit {commit}")]
-	RemotePathNotFound {
-		source_name: String,
-		path: String,
-		commit: String,
-	},
-
-	/// A repository tree contains a submodule, which cannot be extracted.
-	#[error(
-		"'{path}' of source '{source_name}' is a submodule, which cannot be extracted; narrow the artifact so that it does not include it"
-	)]
-	Submodule { source_name: String, path: String },
-
 	/// A local path is occupied by an entry of an incompatible kind (for example a directory).
 	#[error(
 		"local path '{0}' is occupied by an incompatible filesystem entry; remove it manually or choose another conflict policy"
 	)]
 	PathBlocked(String),
 
-	/// The lock file does not match the configuration while `--locked` was requested.
-	#[error("lock file is out of sync with the configuration: {0}")]
-	LockMismatch(String),
+	/// The recovery journal is incomplete, unreadable or does not belong to this project.
+	#[error("{0}")]
+	Journal(String),
 
-	/// Another process is synchronizing the same project.
+	/// Another process is working in the same project.
 	#[error(
-		"another git-inter process (pid {owner}) is working in this project; if no such process is running, delete '{}'",
+		"another process (pid {owner}) is working in this project; if no such process is running, delete '{}'",
 		path.display()
 	)]
-	Busy { path: PathBuf, owner: String },
-
-	/// Local changes were found and the `reject` policy forbids touching them.
-	#[error("sync rejected, local changes were detected (nothing was written):\n{}", format_list(.0))]
-	Rejected(Vec<String>),
+	Busy {
+		/// The lock file that is held.
+		path: PathBuf,
+		/// The process id that was written into it.
+		owner: String,
+	},
 }
 
 impl Error {
@@ -107,12 +103,4 @@ impl Error {
 		let path = path.into();
 		move |source| Self::Io { path, source }
 	}
-}
-
-fn format_list(items: &[String]) -> String {
-	items
-		.iter()
-		.map(|item| format!("  - {item}"))
-		.collect::<Vec<_>>()
-		.join("\n")
 }

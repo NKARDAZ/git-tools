@@ -23,12 +23,14 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::ConflictPolicy;
+use git_tools_core::error::Error as ToolsError;
+
 use crate::error::{Error, Result};
-use crate::git::{EntryKind, Hashing, TreeEntry};
 use crate::lock::HeldEntry;
-use crate::object::ObjectId;
-use crate::paths;
-use crate::workspace::{LocalEntry, LocalState, Obstruction, ObstructionKind, Workspace};
+use git_tools_core::git::{EntryKind, Hashing, TreeEntry};
+use git_tools_core::object::ObjectId;
+use git_tools_core::paths;
+use git_tools_core::workspace::{LocalEntry, LocalState, Obstruction, ObstructionKind, Workspace};
 
 /// Everything the planner needs to know about one artifact.
 #[derive(Debug, Clone, Copy)]
@@ -166,10 +168,10 @@ fn map_entries<'a>(
 			continue;
 		}
 		let local = paths::map_to_local(spec.remote, spec.local, &entry.path).ok_or_else(|| {
-			Error::GitOutput(format!(
+			Error::from(ToolsError::GitOutput(format!(
 				"entry '{}' is outside of the requested path '{}'",
 				entry.path, spec.remote
-			))
+			)))
 		})?;
 		if local.is_empty() {
 			return Err(Error::Config(format!(
@@ -263,7 +265,7 @@ struct Planner<'a> {
 
 impl Planner<'_> {
 	fn state(&self, local: &str) -> Result<LocalState> {
-		self.workspace.inspect(local, self.spec.hashing)
+		Ok(self.workspace.inspect(local, self.spec.hashing)?)
 	}
 
 	fn base_entry(&self, local: &str) -> Option<&TreeEntry> {
@@ -311,7 +313,7 @@ impl Planner<'_> {
 
 	fn refuse_special(&mut self, local: &str) -> Result<()> {
 		if self.spec.policy == ConflictPolicy::Overwrite {
-			return Err(Error::PathBlocked(local.to_owned()));
+			return Err(ToolsError::PathBlocked(local.to_owned()).into());
 		}
 		self.decide(local, REASON_BLOCKED);
 		Ok(())
@@ -558,7 +560,7 @@ pub fn plan_artifact<'a>(
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::object::{HashAlgo, blob_id};
+	use git_tools_core::object::{HashAlgo, blob_id};
 	use std::fs;
 	use std::path::Path;
 
@@ -896,7 +898,7 @@ mod tests {
 		let upstream = [entry("src/a.txt", "v")];
 		assert!(matches!(
 			fx.plan(ConflictPolicy::Overwrite, &upstream, None),
-			Err(Error::PathBlocked(_))
+			Err(Error::Tools(ToolsError::PathBlocked(_)))
 		));
 		let rejected = fx.plan(ConflictPolicy::Reject, &upstream, None).unwrap();
 		assert_eq!(rejected.rejected.len(), 1);

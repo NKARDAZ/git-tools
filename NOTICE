@@ -1,0 +1,20 @@
+NOTICE
+
+This software suite and its associated subcommands/tools are independent
+third-party open-source projects designed to interoperate with Git.
+
+They are NOT official components of the Git project and are NOT affiliated
+with, endorsed by, sponsored by, or maintained by the Git project or
+Software Freedom Conservancy, Inc.
+
+THIRD-PARTY TRADEMARKS
+
+Git and the Git logo are either registered trademarks or trademarks of
+Software Freedom Conservancy, Inc., corporate home of the Git Project,
+in the United States and/or other countries.
+
+VISUAL ASSETS
+
+The icons, banners, and visual assets included in this repository are
+original artworks inspired by general graph and branching concepts and
+are not official Git marks.

@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 git-inter-core.workspace = true
+git-tools-core.workspace = true
 clap.workspace = true
 env_logger.workspace = true
 log.workspace = true

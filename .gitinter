@@ -1,0 +1,14 @@
+[source "AI-Instructions"]
+  repository = "https://github.com/NKARDAZ/AI-Instructions"
+
+[artifact "AI-Instructions"]
+  source = "instructions/documentation"
+  source = "instructions/rust"
+  source = "instructions/code-review.instructions.md"
+  source = "instructions/debugging-and-bugfix.instructions.md"
+  source = "instructions/global.instructions.md"
+  source = "instructions/licensing-and-compliance.instructions.md"
+  source = "instructions/logic-security.instructions.md"
+  source = "instructions/user.preferences.instructions.md"
+  target = ".github/instructions/*"
+  mode = mixed

@@ -1,4 +1,4 @@
-//! The `.gitinter` configuration file (git-config-like syntax, see [`crate::gitconfig`]).
+//! The `.gitinter` configuration file (git-config-like syntax, see [`git_tools_core::gitconfig`]).
 //!
 //! ```text
 //! [settings]                         # optional
@@ -42,10 +42,10 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use crate::error::{Error, Result};
-use crate::gitconfig::{self, Section};
-use crate::object::ObjectId;
-use crate::paths;
-use crate::workspace::source_cache_name;
+use git_tools_core::gitconfig::{self, Section};
+use git_tools_core::object::ObjectId;
+use git_tools_core::paths;
+use git_tools_core::workspace::source_cache_name;
 
 /// What to do when a local file differs from what the sync would write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -444,7 +444,7 @@ pub fn resolve_mapping(source: &str, target: &str) -> Result<(String, String)> {
 	let unified_target = target.replace('\\', "/");
 	let (local_text, by_name) = strip_wildcard(&unified_target)?;
 	let remote = paths::normalize_remote(remote_text)?;
-	let mut local = paths::normalize_local(local_text)?;
+	let mut local = crate::layout::normalize_local(local_text)?;
 	if by_name && !contents {
 		let name = remote.rsplit('/').next().unwrap_or_default();
 		if name.is_empty() {

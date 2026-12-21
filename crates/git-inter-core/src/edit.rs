@@ -14,11 +14,12 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{Config, resolve_mapping};
 use crate::error::{Error, Result};
-use crate::gitconfig::{self, Section};
-use crate::journal::{ActiveJournal, Journal, RunLock};
+use crate::layout::STATE;
 use crate::lock::{ArtifactKey, Lock};
-use crate::object::ObjectId;
-use crate::workspace::{create_temporary_file, replace_file, resolve_path};
+use git_tools_core::gitconfig::{self, Section};
+use git_tools_core::journal::{ActiveJournal, Journal, RunLock};
+use git_tools_core::object::ObjectId;
+use git_tools_core::workspace::{create_temporary_file, replace_file, resolve_path};
 
 /// Arguments of `source` without `--remove`.
 #[derive(Debug, Clone, Copy)]
@@ -90,8 +91,8 @@ impl Session {
 		if !root.is_dir() {
 			return Err(Error::io(&root)(io::ErrorKind::NotFound.into()));
 		}
-		let guard = RunLock::acquire(&root)?;
-		Journal::recover_interrupted(&root, &lock_path)?;
+		let guard = RunLock::acquire(&root, STATE)?;
+		Journal::recover_interrupted(&root, STATE, &lock_path)?;
 		Ok(Self {
 			config_path,
 			lock_path,
@@ -111,13 +112,13 @@ impl Session {
 			.file_name()
 			.and_then(|name| name.to_str())
 			.ok_or_else(|| Error::Config("the configuration file name is not valid UTF-8".to_owned()))?;
-		let journal = Journal::begin(&self.root, &self.lock_path)?;
+		let journal = Journal::begin(&self.root, STATE, &self.lock_path)?;
 		journal.save_project_path(name)?;
 		journal.save_lock()?;
 		let journal = journal.activate()?;
 		let written = write_atomic(&self.config_path, text).and_then(|()| lock.save(&self.lock_path));
 		match written {
-			Ok(()) => journal.commit(),
+			Ok(()) => Ok(journal.commit()?),
 			Err(error) => Err(abort_keeping(journal, error)),
 		}
 	}
@@ -513,12 +514,13 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
 	if let Some(permissions) = permissions {
 		fs::set_permissions(&temporary, permissions).map_err(Error::io(&temporary))?;
 	}
-	replace_file(&temporary, path)
+	Ok(replace_file(&temporary, path)?)
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use git_tools_core::error::Error as ToolsError;
 	use std::path::PathBuf;
 
 	const COMMIT: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
@@ -959,7 +961,7 @@ mod tests {
 		fs::write(fx.dir.path().join(".git-inter/run.lock"), "4242\n").unwrap();
 		assert!(matches!(
 			fx.source("Core", "https://x/Core", None, None),
-			Err(Error::Busy { .. })
+			Err(Error::Tools(ToolsError::Busy { .. }))
 		));
 		assert!(!fx.config().exists());
 	}
@@ -968,7 +970,7 @@ mod tests {
 	fn edits_recover_an_interrupted_run_first() {
 		let fx = Fixture::new();
 		fs::write(fx.dir.path().join("keep.txt"), "old").unwrap();
-		let journal = Journal::begin(fx.dir.path(), &fx.lock()).unwrap();
+		let journal = Journal::begin(fx.dir.path(), STATE, &fx.lock()).unwrap();
 		journal.save_project_path("keep.txt").unwrap();
 		journal.save_lock().unwrap();
 		let active = journal.activate().unwrap();

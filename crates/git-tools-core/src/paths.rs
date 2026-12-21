@@ -110,8 +110,11 @@ pub fn normalize_remote(raw: &str) -> Result<String> {
 	normalize(raw)
 }
 
-/// Normalizes the `local` part of an import, which must stay inside the project directory.
-pub fn normalize_local(raw: &str) -> Result<String> {
+/// Normalizes a project-relative path, which must stay inside the project directory.
+///
+/// The `.git` directory is always reserved; `reserved` lists further top-level names that the
+/// calling tool keeps for itself, such as its working-state directory.
+pub fn normalize_local_reserving(raw: &str, reserved: &[&str]) -> Result<String> {
 	let unified = raw.replace('\\', "/");
 	if unified.starts_with('/') {
 		return Err(invalid(raw, "local paths must be relative"));
@@ -124,15 +127,21 @@ pub fn normalize_local(raw: &str) -> Result<String> {
 		return Err(invalid(raw, "drive prefixes are not allowed"));
 	}
 	let normalized = normalize(&unified)?;
-	if normalized.split('/').next().is_some_and(|first| {
-		first.eq_ignore_ascii_case(".git-inter") || first.eq_ignore_ascii_case(".git")
-	}) {
+	let first = normalized.split('/').next().unwrap_or_default();
+	let taken = first.eq_ignore_ascii_case(".git")
+		|| reserved.iter().any(|name| first.eq_ignore_ascii_case(name));
+	if taken {
 		return Err(invalid(
 			raw,
-			"the internal .git-inter and .git directories are reserved",
+			"the .git directory and the directories of the tools are reserved",
 		));
 	}
 	Ok(normalized)
+}
+
+/// Normalizes a project-relative path; see [`normalize_local_reserving`].
+pub fn normalize_local(raw: &str) -> Result<String> {
+	normalize_local_reserving(raw, &[])
 }
 
 /// Validates a path reported by git before it is mapped onto the local filesystem.
@@ -239,7 +248,9 @@ mod tests {
 		assert!(normalize_local("/etc").is_err());
 		assert!(normalize_local("C:/x").is_err());
 		assert!(normalize_local("../x").is_err());
-		assert!(normalize_local(".git-inter/cache").is_err());
+		assert!(normalize_local_reserving(".tool/cache", &[".tool"]).is_err());
+		assert!(normalize_local_reserving(".TOOL", &[".tool"]).is_err());
+		assert!(normalize_local(".tool/cache").is_ok());
 		assert!(normalize_local(".git/config").is_err());
 	}
 

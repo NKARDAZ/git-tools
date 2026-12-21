@@ -56,7 +56,7 @@ and `target\release\git-inter.exe` on Windows.
 To install it with Cargo:
 
 ```shell
-cargo install --path apps/cli
+cargo install --path apps/git-inter
 ```
 
 When `git-inter` is on `PATH`, Git exposes it as `git inter`. The executable
@@ -412,8 +412,8 @@ configuration file.
 
 ## Recovery and content semantics
 
-See also the [detailed English](docs/synchronization.en-US.md) and
-[Russian](docs/synchronization.ru-RU.md) documentation.
+See also the [detailed English](../../docs/synchronization.en-US.md) and
+[Russian](../../docs/synchronization.ru-RU.md) documentation.
 
 Both backends write upstream blob contents without applying smudge filters or
 line-ending conversion. A local file counts as unchanged when either its raw

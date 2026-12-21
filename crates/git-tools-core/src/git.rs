@@ -20,7 +20,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use crate::error::{Error, Result};
 use crate::object::{HashAlgo, ObjectId};
 use crate::paths;
-use crate::workspace::ensure_real_directory;
+use crate::workspace::{canonicalize, ensure_real_directory};
 
 const REMOTE: &str = "origin";
 const PINS_FILE: &str = "pins";
@@ -47,11 +47,29 @@ pub(crate) fn git_command() -> Command {
 	command
 }
 
+/// Resolves a repository location as written in a configuration: a relative path of a local
+/// repository is resolved against the project root, everything else is passed on unchanged.
+pub fn resolve_repository(root: &Path, repository: &str) -> String {
+	let repository = repository.trim();
+	if !repository.contains("://") {
+		let candidate = root.join(repository);
+		if candidate.is_dir()
+			&& let Ok(absolute) = canonicalize(&candidate)
+		{
+			return absolute.to_string_lossy().into_owned();
+		}
+	}
+	repository.to_owned()
+}
+
 /// Kind of a tree entry as far as this tool is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
 	/// Regular file.
-	File { executable: bool },
+	File {
+		/// Whether the executable bit is set.
+		executable: bool,
+	},
 	/// Symbolic link; the blob content is the link target.
 	Symlink,
 	/// Gitlink (submodule); it cannot be extracted.
@@ -63,18 +81,26 @@ pub enum EntryKind {
 pub struct TreeEntry {
 	/// Path relative to the repository root.
 	pub path: String,
+	/// Kind of the entry.
 	pub kind: EntryKind,
+	/// Id of the blob (or gitlink commit).
 	pub id: ObjectId,
 }
 
 /// One path changed between two commits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeChange {
+	/// Path relative to the repository root.
 	pub path: String,
+	/// Git's status letter, for example `A`, `M` or `D`.
 	pub status: String,
+	/// Mode before the change; zeros when the path did not exist.
 	pub old_mode: String,
+	/// Mode after the change; zeros when the path was removed.
 	pub new_mode: String,
+	/// Object id before the change.
 	pub old_id: ObjectId,
+	/// Object id after the change.
 	pub new_id: ObjectId,
 }
 
@@ -87,6 +113,7 @@ pub struct RepositoryTreeEntry {
 	pub object_type: String,
 	/// Six-digit Git tree mode.
 	pub mode: String,
+	/// Id of the object.
 	pub id: ObjectId,
 }
 

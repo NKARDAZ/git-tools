@@ -36,6 +36,7 @@ pub enum LocalState {
 pub struct Obstruction {
 	/// Project-relative path of the outermost ancestor that is not a real directory.
 	pub path: String,
+	/// How the obstructing entry may be treated.
 	pub kind: ObstructionKind,
 }
 
@@ -52,6 +53,7 @@ pub enum ObstructionKind {
 /// A local file or symlink in the same representation as an upstream tree entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalEntry {
+	/// Kind of the entry as Git would record it.
 	pub kind: EntryKind,
 	/// Blob id of the content as Git would check it in (clean filters and line endings applied).
 	pub id: ObjectId,
@@ -96,7 +98,7 @@ fn symlinks_supported() -> bool {
 fn symlinks_supported() -> bool {
 	static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 	*SUPPORTED.get_or_init(|| {
-		let link = std::env::temp_dir().join(format!("git-inter-probe-{}", std::process::id()));
+		let link = std::env::temp_dir().join(format!("git-tools-probe-{}", std::process::id()));
 		let created = std::os::windows::fs::symlink_file("target", &link).is_ok();
 		if created && let Err(error) = fs::remove_file(&link) {
 			log::debug!("cannot remove the symlink probe: {error}");
@@ -239,7 +241,7 @@ pub fn create_temporary_file(destination: &Path) -> Result<(PathBuf, File)> {
 		.unwrap_or_default();
 	for attempt in 0..1000_u32 {
 		let temporary = parent.join(format!(
-			".{name}.git-inter-{}-{attempt}.tmp",
+			".{name}.git-tools-{}-{attempt}.tmp",
 			std::process::id()
 		));
 		match OpenOptions::new()
@@ -332,6 +334,7 @@ pub struct Workspace {
 }
 
 impl Workspace {
+	/// A workspace for `root`, which is used as it is; see [`Workspace::create`] to verify it.
 	pub fn new(root: PathBuf) -> Self {
 		Self {
 			root,
@@ -959,7 +962,7 @@ mod tests {
 		let destination = dir.path().join("file");
 		let existing = dir
 			.path()
-			.join(format!(".file.git-inter-{}-0.tmp", std::process::id()));
+			.join(format!(".file.git-tools-{}-0.tmp", std::process::id()));
 		fs::write(&existing, "safe").unwrap();
 		let reserved = reserve_temporary_path(&destination).unwrap();
 		assert_ne!(reserved, existing);

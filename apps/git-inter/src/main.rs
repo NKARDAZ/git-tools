@@ -12,7 +12,7 @@ use git_inter_core::error::{Error, Result};
 use git_inter_core::inspect::{self, InspectOptions};
 use git_inter_core::sync::{self, SyncOptions};
 use git_inter_core::tree::{self, TreeOptions};
-use git_inter_core::workspace::resolve_path;
+use git_tools_core::workspace::resolve_path;
 
 fn init_logger(verbose: bool) {
 	let level = if verbose {

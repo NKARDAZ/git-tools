@@ -32,8 +32,8 @@ use crate::workspace::{
 	sync_directory,
 };
 
-const PREPARING_DIR: &str = ".git-inter/journal.preparing";
-const ACTIVE_DIR: &str = ".git-inter/journal.active";
+const PREPARING_NAME: &str = "journal.preparing";
+const ACTIVE_NAME: &str = "journal.active";
 const FILES_DIR: &str = "files";
 const MANIFEST: &str = "manifest";
 const LOCK_FILE: &str = "lock";
@@ -44,14 +44,15 @@ const COMMITTED_MARKER: &str = "committed";
 const RUN_LOCK_FILE: &str = "run.lock";
 
 /// Excludes concurrent runs in one project; removed again when dropped.
+#[derive(Debug)]
 pub struct RunLock {
 	path: PathBuf,
 }
 
 impl RunLock {
 	/// Takes the project-wide lock, or fails when another process holds it.
-	pub fn acquire(root: &Path) -> Result<Self> {
-		let directory = ensure_ignored_directory(&root.join(".git-inter"))?;
+	pub fn acquire(root: &Path, state: StateDir) -> Result<Self> {
+		let directory = ensure_ignored_directory(&state.in_project(root))?;
 		let path = directory.join(RUN_LOCK_FILE);
 		match fs::OpenOptions::new()
 			.write(true)
@@ -84,6 +85,36 @@ impl Drop for RunLock {
 	}
 }
 
+/// The directory below the project root in which one tool keeps its working state: the recovery
+/// journal, the project lock and caches. Every tool of the family has its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateDir(&'static str);
+
+impl StateDir {
+	/// Names the state directory, for example `.git-inter`.
+	pub const fn new(name: &'static str) -> Self {
+		Self(name)
+	}
+
+	/// The name of the directory, as it appears in the project root.
+	pub const fn name(self) -> &'static str {
+		self.0
+	}
+
+	/// The location of the directory in `root`.
+	pub fn in_project(self, root: &Path) -> PathBuf {
+		root.join(self.0)
+	}
+
+	fn preparing(self, root: &Path) -> PathBuf {
+		self.in_project(root).join(PREPARING_NAME)
+	}
+
+	fn active(self, root: &Path) -> PathBuf {
+		self.in_project(root).join(ACTIVE_NAME)
+	}
+}
+
 /// Whether a saved path existed before the operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Saved {
@@ -99,9 +130,11 @@ struct Saves {
 }
 
 /// A recoverable set of project and lock-file changes.
+#[derive(Debug)]
 pub struct Journal {
 	workspace: Workspace,
 	root: PathBuf,
+	state: StateDir,
 	lock_path: PathBuf,
 	active: PathBuf,
 	saves: RefCell<Saves>,
@@ -123,36 +156,37 @@ fn is_covered(saved: &BTreeMap<String, Saved>, path: &str) -> bool {
 
 impl Journal {
 	/// Whether an earlier operation was interrupted and has to be recovered.
-	pub fn is_interrupted(root: &Path) -> bool {
-		root.join(ACTIVE_DIR).is_dir()
+	pub fn is_interrupted(root: &Path, state: StateDir) -> bool {
+		state.active(root).is_dir()
 	}
 
 	/// Recovers an interrupted operation before configuration or lock files are read.
-	pub fn recover_interrupted(root: &Path, lock_path: &Path) -> Result<()> {
-		recover(root, lock_path)
+	pub fn recover_interrupted(root: &Path, state: StateDir, lock_path: &Path) -> Result<()> {
+		recover(root, state, lock_path)
 	}
 
 	/// Recovers an interrupted operation, if any, and prepares a new journal.
-	pub fn begin(root: &Path, lock_path: &Path) -> Result<Self> {
+	pub fn begin(root: &Path, state: StateDir, lock_path: &Path) -> Result<Self> {
 		let workspace = Workspace::create(root.to_path_buf())?;
-		recover(root, lock_path)?;
-		let preparing = root.join(PREPARING_DIR);
+		recover(root, state, lock_path)?;
+		let preparing = state.preparing(root);
 		remove_directory(&preparing)?;
 		ensure_real_directory(&preparing.join(FILES_DIR))?;
 		sync_directory(&preparing.join(FILES_DIR))?;
 		sync_directory(&preparing)?;
-		sync_directory(&root.join(".git-inter"))?;
+		sync_directory(&state.in_project(root))?;
 		Ok(Self {
 			workspace,
 			root: root.to_path_buf(),
+			state,
 			lock_path: lock_path.to_path_buf(),
-			active: root.join(ACTIVE_DIR),
+			active: state.active(root),
 			saves: RefCell::default(),
 		})
 	}
 
 	fn backup_path(&self, rel: &str) -> PathBuf {
-		self.root.join(PREPARING_DIR).join(FILES_DIR).join(rel)
+		self.state.preparing(&self.root).join(FILES_DIR).join(rel)
 	}
 
 	/// Saves the original state of a project path before modifying it.
@@ -218,7 +252,7 @@ impl Journal {
 
 	/// Saves the original lock file before modifying it.
 	pub fn save_lock(&self) -> Result<()> {
-		let preparing = self.root.join(PREPARING_DIR);
+		let preparing = self.state.preparing(&self.root);
 		let source = absolute_from(&self.root, &self.lock_path);
 		let destination = preparing.join(LOCK_FILE);
 		let present = match fs::symlink_metadata(&source) {
@@ -258,19 +292,20 @@ impl Journal {
 
 	/// Makes the journal durable and starts the recoverable operation.
 	pub fn activate(self) -> Result<ActiveJournal> {
-		let preparing = self.root.join(PREPARING_DIR);
+		let preparing = self.state.preparing(&self.root);
 		write_durable(&preparing.join(MANIFEST), self.render_manifest().as_bytes())?;
 		sync_directory(&preparing.join(FILES_DIR))?;
 		write_durable(&preparing.join(COMPLETE_MARKER), b"")?;
 		sync_directory(&preparing)?;
-		sync_directory(&self.root.join(".git-inter"))?;
+		sync_directory(&self.state.in_project(&self.root))?;
 		remove_directory(&self.active)?;
-		sync_directory(&self.root.join(".git-inter"))?;
+		sync_directory(&self.state.in_project(&self.root))?;
 		fs::rename(&preparing, &self.active).map_err(Error::io(&self.active))?;
-		sync_directory(&self.root.join(".git-inter"))?;
+		sync_directory(&self.state.in_project(&self.root))?;
 		Ok(ActiveJournal {
 			workspace: self.workspace,
 			root: self.root,
+			state: self.state,
 			lock_path: self.lock_path,
 			active: self.active,
 			finished: false,
@@ -279,9 +314,11 @@ impl Journal {
 }
 
 /// An activated journal. Dropping it without `commit` or `abort` attempts a rollback.
+#[derive(Debug)]
 pub struct ActiveJournal {
 	workspace: Workspace,
 	root: PathBuf,
+	state: StateDir,
 	lock_path: PathBuf,
 	active: PathBuf,
 	finished: bool,
@@ -294,7 +331,7 @@ impl ActiveJournal {
 		sync_directory(&self.active)?;
 		self.finished = true;
 		if let Err(error) =
-			remove_directory(&self.active).and_then(|()| sync_directory(&self.root.join(".git-inter")))
+			remove_directory(&self.active).and_then(|()| sync_directory(&self.state.in_project(&self.root)))
 		{
 			log::warn!("synchronization succeeded, but its recovery journal could not be removed: {error}");
 		}
@@ -303,14 +340,19 @@ impl ActiveJournal {
 
 	/// Restores every saved path and the lock file. The journal stays, so this can be repeated.
 	pub fn rollback(&self) -> Result<()> {
-		recover_from(&self.workspace, &self.root, &self.lock_path, &self.active)
+		recover_from(
+			&self.workspace,
+			(&self.root, self.state),
+			&self.lock_path,
+			&self.active,
+		)
 	}
 
 	/// Restores the previous state and removes the journal.
 	pub fn abort(mut self) -> Result<()> {
 		self.rollback()?;
 		remove_directory(&self.active)?;
-		sync_directory(&self.root.join(".git-inter"))?;
+		sync_directory(&self.state.in_project(&self.root))?;
 		self.finished = true;
 		Ok(())
 	}
@@ -322,7 +364,7 @@ impl Drop for ActiveJournal {
 			&& let Err(error) = self
 				.rollback()
 				.and_then(|()| remove_directory(&self.active))
-				.and_then(|()| sync_directory(&self.root.join(".git-inter")))
+				.and_then(|()| sync_directory(&self.state.in_project(&self.root)))
 		{
 			log::error!("automatic rollback failed: {error}; run sync again to recover");
 		}
@@ -334,19 +376,21 @@ struct Manifest {
 	dirs: Vec<String>,
 }
 
-fn parse_manifest(text: &str) -> Result<Manifest> {
+fn parse_manifest(text: &str, state: StateDir) -> Result<Manifest> {
 	let mut manifest = Manifest {
 		paths: Vec::new(),
 		dirs: Vec::new(),
 	};
 	for line in text.lines() {
-		let entry = line.split_once(' ').filter(|(_, path)| is_safe_path(path));
+		let entry = line
+			.split_once(' ')
+			.filter(|(_, path)| is_safe_path(path, state));
 		match entry {
 			Some(("present", path)) => manifest.paths.push((path.to_owned(), Saved::Present)),
 			Some(("missing", path)) => manifest.paths.push((path.to_owned(), Saved::Missing)),
 			Some(("dir", path)) => manifest.dirs.push(path.to_owned()),
 			_ => {
-				return Err(Error::Config(format!(
+				return Err(Error::Journal(format!(
 					"the recovery journal has an unreadable manifest line '{line}'"
 				)));
 			}
@@ -357,24 +401,30 @@ fn parse_manifest(text: &str) -> Result<Manifest> {
 
 /// The journal is read back with the same care as any other input: a path has to be a
 /// normalized, relative project path, or a tampered journal could delete files elsewhere.
-fn is_safe_path(path: &str) -> bool {
-	!path.is_empty() && paths::normalize_local(path).ok().as_deref() == Some(path)
+/// The state directory itself is never part of a manifest: it holds the journal.
+fn is_safe_path(path: &str, state: StateDir) -> bool {
+	!path.is_empty()
+		&& paths::normalize_local_reserving(path, &[state.name()])
+			.ok()
+			.as_deref()
+			== Some(path)
 }
 
-fn recover(root: &Path, lock_path: &Path) -> Result<()> {
-	let active = root.join(ACTIVE_DIR);
+fn recover(root: &Path, state: StateDir, lock_path: &Path) -> Result<()> {
+	let active = state.active(root);
 	if !active.is_dir() {
 		return Ok(());
 	}
 	if active.join(COMMITTED_MARKER).is_file() {
 		remove_directory(&active)?;
-		sync_directory(&root.join(".git-inter"))?;
+		sync_directory(&state.in_project(root))?;
 		return Ok(());
 	}
 	if !active.join(COMPLETE_MARKER).is_file() {
-		return Err(Error::Config(
-			"the active recovery journal is incomplete; restore it from .git-inter/journal.preparing or remove it only after checking the project manually".to_owned(),
-		));
+		return Err(Error::Journal(format!(
+			"the active recovery journal is incomplete; restore it from {}/{PREPARING_NAME} or remove it only after checking the project manually",
+			state.name()
+		)));
 	}
 	let workspace = Workspace::create(root.to_path_buf())?;
 	ensure_real_directory(&active.join(FILES_DIR))?;
@@ -384,24 +434,29 @@ fn recover(root: &Path, lock_path: &Path) -> Result<()> {
 			Ok(metadata) if metadata.is_file() && !metadata.is_symlink() => {}
 			Ok(_) => return Err(Error::PathBlocked(path.display().to_string())),
 			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-				return Err(Error::Config(format!(
+				return Err(Error::Journal(format!(
 					"the active recovery journal is missing its {marker} metadata"
 				)));
 			}
 			Err(error) => return Err(Error::io(&path)(error)),
 		}
 	}
-	recover_from(&workspace, root, lock_path, &active)?;
+	recover_from(&workspace, (root, state), lock_path, &active)?;
 	remove_directory(&active)?;
-	sync_directory(&root.join(".git-inter"))?;
+	sync_directory(&state.in_project(root))?;
 	log::info!("recovered the interrupted synchronization");
 	Ok(())
 }
 
-fn recover_from(workspace: &Workspace, root: &Path, lock_path: &Path, active: &Path) -> Result<()> {
+fn recover_from(
+	workspace: &Workspace,
+	(root, state): (&Path, StateDir),
+	lock_path: &Path,
+	active: &Path,
+) -> Result<()> {
 	let manifest_path = active.join(MANIFEST);
 	let text = fs::read_to_string(&manifest_path).map_err(Error::io(&manifest_path))?;
-	let mut manifest = parse_manifest(&text)?;
+	let mut manifest = parse_manifest(&text, state)?;
 	let files = active.join(FILES_DIR);
 
 	let destination = absolute_from(root, lock_path);
@@ -411,7 +466,7 @@ fn recover_from(workspace: &Workspace, root: &Path, lock_path: &Path, active: &P
 		Err(error) => return Err(Error::io(active.join(LOCK_PATH))(error)),
 	};
 	if recorded.is_some_and(|path| path != destination) {
-		return Err(Error::Config(format!(
+		return Err(Error::Journal(format!(
 			"the recovery journal belongs to another lock file than '{}'; run sync with the lock file that was used before",
 			destination.display()
 		)));
@@ -642,6 +697,8 @@ fn write_symlink(path: &Path, target: &Path) -> Result<()> {
 mod tests {
 	use super::*;
 
+	const STATE: StateDir = StateDir::new(".tool-state");
+
 	struct Fixture {
 		dir: tempfile::TempDir,
 		lock: PathBuf,
@@ -669,7 +726,7 @@ mod tests {
 		}
 
 		fn begin(&self, saved: &[&str]) -> Journal {
-			let journal = Journal::begin(self.dir.path(), &self.lock).unwrap();
+			let journal = Journal::begin(self.dir.path(), STATE, &self.lock).unwrap();
 			saved
 				.iter()
 				.for_each(|rel| journal.save_project_path(rel).unwrap());
@@ -699,7 +756,7 @@ mod tests {
 		assert!(!fx.path("vendor/new.txt").exists());
 		assert_eq!(fx.read("tree/x/y.txt"), "y");
 		assert_eq!(fs::read_to_string(&fx.lock).unwrap(), "lock-v1");
-		assert!(!Journal::is_interrupted(fx.dir.path()));
+		assert!(!Journal::is_interrupted(fx.dir.path(), STATE));
 	}
 
 	#[test]
@@ -760,12 +817,12 @@ mod tests {
 		fx.put("b.txt", "new");
 		// Simulate an abrupt termination: no rollback, no cleanup.
 		std::mem::forget(journal);
-		assert!(Journal::is_interrupted(fx.dir.path()));
+		assert!(Journal::is_interrupted(fx.dir.path(), STATE));
 
-		Journal::recover_interrupted(fx.dir.path(), &fx.lock).unwrap();
+		Journal::recover_interrupted(fx.dir.path(), STATE, &fx.lock).unwrap();
 		assert_eq!(fx.read("a.txt"), "old");
 		assert!(!fx.path("b.txt").exists());
-		assert!(!Journal::is_interrupted(fx.dir.path()));
+		assert!(!Journal::is_interrupted(fx.dir.path(), STATE));
 	}
 
 	#[test]
@@ -789,7 +846,7 @@ mod tests {
 		fs::write(fx.path("a.txt"), "new").unwrap();
 		journal.commit().unwrap();
 		assert_eq!(fx.read("a.txt"), "new");
-		assert!(!Journal::is_interrupted(fx.dir.path()));
+		assert!(!Journal::is_interrupted(fx.dir.path(), STATE));
 	}
 
 	#[cfg(unix)]
@@ -827,7 +884,7 @@ mod tests {
 		fs::write(&victim, "precious").unwrap();
 		let lock = root.join("state.lock");
 
-		let journal = Journal::begin(&root, &lock).unwrap();
+		let journal = Journal::begin(&root, STATE, &lock).unwrap();
 		journal.save_lock().unwrap();
 		let active = journal.activate().unwrap();
 		std::mem::forget(active);
@@ -837,9 +894,9 @@ mod tests {
 			"dir ../victim",
 			"missing a/../../victim",
 		] {
-			fs::write(root.join(ACTIVE_DIR).join(MANIFEST), format!("{line}\n")).unwrap();
+			fs::write(STATE.active(&root).join(MANIFEST), format!("{line}\n")).unwrap();
 			assert!(
-				Journal::recover_interrupted(&root, &lock).is_err(),
+				Journal::recover_interrupted(&root, STATE, &lock).is_err(),
 				"{line}"
 			);
 			assert_eq!(fs::read_to_string(&victim).unwrap(), "precious");
@@ -855,13 +912,13 @@ mod tests {
 		std::mem::forget(journal);
 
 		let other = fx.path("other.lock");
-		assert!(Journal::recover_interrupted(fx.dir.path(), &other).is_err());
+		assert!(Journal::recover_interrupted(fx.dir.path(), STATE, &other).is_err());
 		assert_eq!(
 			fx.read("keep.txt"),
 			"half",
 			"nothing is restored before the check"
 		);
-		Journal::recover_interrupted(fx.dir.path(), &fx.lock).unwrap();
+		Journal::recover_interrupted(fx.dir.path(), STATE, &fx.lock).unwrap();
 		assert_eq!(fx.read("keep.txt"), "old");
 	}
 
@@ -899,17 +956,17 @@ mod tests {
 	#[test]
 	fn the_internal_directory_ignores_its_working_state() {
 		let fx = Fixture::new();
-		let lock = RunLock::acquire(fx.dir.path()).unwrap();
-		let ignore = fx.path(".git-inter/.gitignore");
+		let lock = RunLock::acquire(fx.dir.path(), STATE).unwrap();
+		let ignore = fx.path(".tool-state/.gitignore");
 		assert_eq!(fs::read(&ignore).unwrap(), b"*\n");
 
 		fs::write(&ignore, "custom\n").unwrap();
 		drop(lock);
-		let lock = RunLock::acquire(fx.dir.path()).unwrap();
+		let lock = RunLock::acquire(fx.dir.path(), STATE).unwrap();
 		assert_eq!(fs::read_to_string(&ignore).unwrap(), "custom\n");
 		drop(lock);
 
-		let cache = fx.path(".git-inter/cache");
+		let cache = fx.path(".tool-state/cache");
 		crate::workspace::ensure_ignored_directory(&cache).unwrap();
 		assert_eq!(fs::read(cache.join(".gitignore")).unwrap(), b"*\n");
 	}

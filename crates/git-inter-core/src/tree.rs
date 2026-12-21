@@ -8,14 +8,17 @@ use std::path::PathBuf;
 
 use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::git::{GitRepo, RepositoryTreeEntry};
-use crate::journal::RunLock;
 use crate::lock::Lock;
-use crate::object::ObjectId;
-use crate::sync::{
-	cache_directory, ensure_cache_dir, project_root, resolve_commit, resolve_repository,
-};
-use crate::workspace::{ensure_real_directory, resolve_path};
+use crate::sync::{cache_directory, project_root, resolve_commit};
+use git_tools_core::git::resolve_repository;
+use git_tools_core::git::{GitRepo, RepositoryTreeEntry};
+use git_tools_core::journal::RunLock;
+use git_tools_core::object::ObjectId;
+use git_tools_core::workspace::{ensure_ignored_directory, ensure_real_directory, resolve_path};
+
+use git_tools_core::error::Error as ToolsError;
+
+use crate::layout::STATE;
 
 /// Options of one `tree` invocation.
 #[derive(Debug, Clone)]
@@ -42,7 +45,7 @@ pub fn inspect(options: &TreeOptions) -> Result<TreeReport> {
 	let config_path = resolve_path(&options.config_path)?;
 	let lock_path = resolve_path(&options.lock_path)?;
 	let root = ensure_real_directory(&project_root(&config_path))?;
-	let _run_lock = RunLock::acquire(&root)?;
+	let _run_lock = RunLock::acquire(&root, STATE)?;
 	let config = Config::load(&config_path)?;
 	let lock = Lock::load(&lock_path)?;
 	let source = config
@@ -50,7 +53,7 @@ pub fn inspect(options: &TreeOptions) -> Result<TreeReport> {
 		.get(&options.source)
 		.ok_or_else(|| Error::Config(format!("unknown source '{}'", options.source)))?;
 	let cache_dir = cache_directory(&root, &config, options.cache_dir.as_ref())?;
-	ensure_cache_dir(&cache_dir)?;
+	ensure_ignored_directory(&cache_dir)?;
 	let url = resolve_repository(&root, &source.repository);
 	let locked_commit = lock.sources.get(&options.source);
 	let repo = GitRepo::open(
@@ -134,7 +137,9 @@ fn entry_kind(entry: &RepositoryTreeEntry) -> &'static str {
 }
 
 fn output_io(error: io::Error) -> Error {
-	Error::GitOutput(format!("cannot write the tree: {error}"))
+	Error::from(ToolsError::GitOutput(format!(
+		"cannot write the tree: {error}"
+	)))
 }
 
 /// Writes one JSON string, including escapes required for arbitrary valid UTF-8 paths.

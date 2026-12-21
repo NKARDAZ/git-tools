@@ -23,12 +23,14 @@ pub trait ContentProvider {
 }
 
 /// Backend that fetches blobs by id.
+#[derive(Debug)]
 pub struct ObjectsProvider<'a> {
 	repo: &'a GitRepo,
 	reader: Option<BlobReader>,
 }
 
 impl<'a> ObjectsProvider<'a> {
+	/// Reads the blobs of the given cache repository.
 	pub fn new(repo: &'a GitRepo) -> Self {
 		Self { repo, reader: None }
 	}
@@ -56,6 +58,7 @@ impl ContentProvider for ObjectsProvider<'_> {
 }
 
 /// Backend that relies on git's sparse checkout.
+#[derive(Debug)]
 pub struct SparseProvider<'a> {
 	repo: &'a GitRepo,
 	commit: &'a ObjectId,
@@ -63,6 +66,7 @@ pub struct SparseProvider<'a> {
 }
 
 impl<'a> SparseProvider<'a> {
+	/// Materializes the paths of `commit` in the scratch work tree of the given repository.
 	pub fn new(repo: &'a GitRepo, commit: &'a ObjectId) -> Self {
 		Self {
 			repo,
